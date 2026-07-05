@@ -5,7 +5,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 
 @Data
 @Builder
@@ -16,6 +16,6 @@ public class UrlResponse {
     private String shortCode;
     private String shortUrl;
     private String originalUrl;
-    private LocalDateTime createdAt;
-    private LocalDateTime expiresAt;
+    private OffsetDateTime createdAt;
+    private OffsetDateTime expiresAt;
 }

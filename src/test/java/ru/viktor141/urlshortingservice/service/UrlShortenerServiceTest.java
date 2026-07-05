@@ -6,6 +6,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.util.ReflectionTestUtils;
 import ru.viktor141.urlshortingservice.dto.CreateUrlRequest;
 import ru.viktor141.urlshortingservice.dto.UrlResponse;
@@ -15,12 +16,11 @@ import ru.viktor141.urlshortingservice.exception.UrlExpiredException;
 import ru.viktor141.urlshortingservice.exception.UrlNotFoundException;
 import ru.viktor141.urlshortingservice.repository.UrlMappingRepository;
 
-import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -39,7 +39,6 @@ class UrlShortenerServiceTest {
 
     @Test
     void createShortUrl_withoutAlias_generatesCode() {
-        when(repository.existsByShortCode(anyString())).thenReturn(false);
         when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         CreateUrlRequest req = new CreateUrlRequest();
@@ -54,8 +53,22 @@ class UrlShortenerServiceTest {
     }
 
     @Test
+    void createShortUrl_withoutAlias_retriesOnCollision() {
+        when(repository.save(any()))
+            .thenThrow(new DataIntegrityViolationException("duplicate"))
+            .thenAnswer(inv -> inv.getArgument(0));
+
+        CreateUrlRequest req = new CreateUrlRequest();
+        req.setUrl("https://example.com");
+
+        UrlResponse response = service.createShortUrl(req);
+
+        assertThat(response.getShortCode()).hasSize(6);
+        verify(repository, times(2)).save(any());
+    }
+
+    @Test
     void createShortUrl_withAlias_usesAlias() {
-        when(repository.existsByShortCode("my-link")).thenReturn(false);
         when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         CreateUrlRequest req = new CreateUrlRequest();
@@ -70,7 +83,7 @@ class UrlShortenerServiceTest {
 
     @Test
     void createShortUrl_withAlias_throwsWhenAliasAlreadyExists() {
-        when(repository.existsByShortCode("taken")).thenReturn(true);
+        when(repository.save(any())).thenThrow(new DataIntegrityViolationException("duplicate"));
 
         CreateUrlRequest req = new CreateUrlRequest();
         req.setUrl("https://example.com");
@@ -83,7 +96,6 @@ class UrlShortenerServiceTest {
 
     @Test
     void createShortUrl_withTtl_setsExpiresAt() {
-        when(repository.existsByShortCode(anyString())).thenReturn(false);
         when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         CreateUrlRequest req = new CreateUrlRequest();
@@ -93,7 +105,7 @@ class UrlShortenerServiceTest {
         UrlResponse response = service.createShortUrl(req);
 
         assertThat(response.getExpiresAt()).isNotNull();
-        assertThat(response.getExpiresAt()).isAfter(LocalDateTime.now());
+        assertThat(response.getExpiresAt()).isAfter(OffsetDateTime.now());
     }
 
     @Test
@@ -101,7 +113,7 @@ class UrlShortenerServiceTest {
         UrlMapping mapping = UrlMapping.builder()
             .shortCode("abc123")
             .originalUrl("https://example.com")
-            .createdAt(LocalDateTime.now())
+            .createdAt(OffsetDateTime.now())
             .expiresAt(null)
             .build();
         when(repository.findByShortCode("abc123")).thenReturn(Optional.of(mapping));
@@ -124,8 +136,8 @@ class UrlShortenerServiceTest {
         UrlMapping mapping = UrlMapping.builder()
             .shortCode("old")
             .originalUrl("https://example.com")
-            .createdAt(LocalDateTime.now().minusDays(2))
-            .expiresAt(LocalDateTime.now().minusDays(1))
+            .createdAt(OffsetDateTime.now().minusDays(2))
+            .expiresAt(OffsetDateTime.now().minusDays(1))
             .build();
         when(repository.findByShortCode("old")).thenReturn(Optional.of(mapping));
 
@@ -139,7 +151,7 @@ class UrlShortenerServiceTest {
             .id(1L)
             .shortCode("abc123")
             .originalUrl("https://example.com")
-            .createdAt(LocalDateTime.now())
+            .createdAt(OffsetDateTime.now())
             .expiresAt(null)
             .build();
         when(repository.findByShortCode("abc123")).thenReturn(Optional.of(mapping));

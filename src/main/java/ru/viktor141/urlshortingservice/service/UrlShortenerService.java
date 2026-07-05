@@ -2,6 +2,7 @@ package ru.viktor141.urlshortingservice.service;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.viktor141.urlshortingservice.dto.CreateUrlRequest;
@@ -13,7 +14,7 @@ import ru.viktor141.urlshortingservice.exception.UrlNotFoundException;
 import ru.viktor141.urlshortingservice.repository.UrlMappingRepository;
 
 import java.security.SecureRandom;
-import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 
 @Service
 @RequiredArgsConstructor
@@ -29,27 +30,31 @@ public class UrlShortenerService {
     @Value("${app.base-url}")
     private String baseUrl;
 
-    @Transactional
-    public UrlResponse createShortUrl(CreateUrlRequest request) {
-        String shortCode = resolveShortCode(request.getAlias());
-
-        LocalDateTime expiresAt = request.getTtlSeconds() != null
-            ? LocalDateTime.now().plusSeconds(request.getTtlSeconds())
+    public UrlResponse createShortUrl(CreateUrlRequest request) throws AliasAlreadyExistsException {
+        OffsetDateTime expiresAt = request.getTtlSeconds() != null
+            ? OffsetDateTime.now().plusSeconds(request.getTtlSeconds())
             : null;
 
-        UrlMapping mapping = UrlMapping.builder()
-            .shortCode(shortCode)
-            .originalUrl(request.getUrl())
-            .createdAt(LocalDateTime.now())
-            .expiresAt(expiresAt)
-            .build();
+        String alias = request.getAlias();
+        if (alias != null && !alias.isBlank()) {
+            UrlMapping mapping = trySave(alias, request.getUrl(), expiresAt);
+            if (mapping == null) {
+                throw new AliasAlreadyExistsException(alias);
+            }
+            return toResponse(mapping);
+        }
 
-        repository.save(mapping);
-        return toResponse(mapping);
+        for (int attempt = 0; attempt < MAX_COLLISION_RETRIES; attempt++) {
+            UrlMapping mapping = trySave(generateCode(), request.getUrl(), expiresAt);
+            if (mapping != null) {
+                return toResponse(mapping);
+            }
+        }
+        throw new IllegalStateException("Could not generate a unique short code after " + MAX_COLLISION_RETRIES + " attempts");
     }
 
     @Transactional(readOnly = true)
-    public String resolveOriginalUrl(String shortCode) {
+    public String resolveOriginalUrl(String shortCode) throws UrlNotFoundException, UrlExpiredException {
         UrlMapping mapping = repository.findByShortCode(shortCode)
             .orElseThrow(() -> new UrlNotFoundException(shortCode));
 
@@ -60,30 +65,26 @@ public class UrlShortenerService {
     }
 
     @Transactional(readOnly = true)
-    public UrlResponse getInfo(String shortCode) {
+    public UrlResponse getInfo(String shortCode) throws UrlNotFoundException {
         UrlMapping mapping = repository.findByShortCode(shortCode)
             .orElseThrow(() -> new UrlNotFoundException(shortCode));
         return toResponse(mapping);
     }
 
-    private String resolveShortCode(String alias) {
-        if (alias != null && !alias.isBlank()) {
-            if (repository.existsByShortCode(alias)) {
-                throw new AliasAlreadyExistsException(alias);
-            }
-            return alias;
+    // Relies on the DB unique constraint instead of an exists-check to avoid a check-then-act race; returns null on collision.
+    private UrlMapping trySave(String shortCode, String originalUrl, OffsetDateTime expiresAt) {
+        UrlMapping mapping = UrlMapping.builder()
+            .shortCode(shortCode)
+            .originalUrl(originalUrl)
+            .createdAt(OffsetDateTime.now())
+            .expiresAt(expiresAt)
+            .build();
+        try {
+            repository.save(mapping);
+            return mapping;
+        } catch (DataIntegrityViolationException e) {
+            return null;
         }
-        return generateUniqueCode();
-    }
-
-    private String generateUniqueCode() {
-        for (int attempt = 0; attempt < MAX_COLLISION_RETRIES; attempt++) {
-            String code = generateCode();
-            if (!repository.existsByShortCode(code)) {
-                return code;
-            }
-        }
-        throw new IllegalStateException("Could not generate a unique short code after " + MAX_COLLISION_RETRIES + " attempts");
     }
 
     private String generateCode() {
